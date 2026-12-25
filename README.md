@@ -7,9 +7,10 @@ Live ArduPilot PID and parameter tuner panel for Foxglove Studio using the MAVLi
 - **Preset Parameter Groups**: Tabbed presets for ROV Attitude (`ATC_*`), ROV Depth/Position (`PSC_*`), and USV Steering/Speed (`ATC_STR_*`, `ATC_SPEED_*`, `ACRO_TURN_RATE`, `CRUISE_SPEED`, `CRUISE_THROTTLE`).
 - **Slider & Numeric Controls**: Each parameter row provides a range slider, numeric input, and `Send` button (also triggered with `Enter`).
 - **Custom Parameter Input**: Send any ArduPilot parameter name and numeric value directly from the custom row.
-- **Topic Auto-Detection**: Automatically infers the vehicle topic prefix from `*/mav/ack` or `*/odometry` when left blank.
+- **Topic Auto-Detection**: Automatically infers the vehicle topic prefix from `*/mav/ack` or `*/odometry` when left blank. With several vehicles nothing is sent until `Topic Prefix` or `Command Topic` selects one.
 - **Read-Only Fallback**: Automatically detects whether the active Foxglove data source supports publishing and switches to `Read-Only` mode during MCAP playback or read-only sessions.
 - **ACK Feedback**: Subscribes to the ACK topic and displays the latest `OK` / `ERR` status and detail in the footer.
+- **While paused**: Parameters are refused while the simulation is paused. With this checkbox they are sent anyway and take effect, unconfirmed, on resume.
 
 ## Topics & Message Schemas
 
@@ -23,7 +24,7 @@ Live ArduPilot PID and parameter tuner panel for Foxglove Studio using the MAVLi
 Configure the panel from the Foxglove Studio settings sidebar under **General**:
 
 - `Vehicle Profile` (`profile`): `ROV (ArduSub)` or `USV (ArduRover)`
-- `Topic Prefix` (`prefix`): Optional vehicle namespace prefix; auto-detected from `*/mav/ack` or `*/odometry` when empty
+- `Topic Prefix` (`prefix`): Optional vehicle namespace prefix; auto-detected from `*/mav/ack` or `*/odometry` when empty and only one vehicle is present
 - `Command Topic` (`commandTopic`): Overrides `<prefix>/mav/command`
 - `ACK Topic` (`ackTopic`): Overrides `<prefix>/mav/ack`
 

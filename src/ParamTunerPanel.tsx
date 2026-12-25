@@ -136,7 +136,7 @@ function buildInitialParamValues(): Record<string, string> {
 }
 
 function normalizePrefix(raw: string): string {
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/[^A-Za-z0-9_/]/g, "_");
   if (trimmed.length === 0 || trimmed === "/") {
     return "";
   }
@@ -144,18 +144,16 @@ function normalizePrefix(raw: string): string {
   return withLeading.replace(/\/+$/, "");
 }
 
-function detectPrefixFromTopics(topics: readonly Topic[]): string {
-  for (const topic of topics) {
-    if (topic.name.endsWith("/mav/ack")) {
-      return normalizePrefix(topic.name.slice(0, -"/mav/ack".length));
+function detectPrefixesFromTopics(topics: readonly Topic[]): string[] {
+  for (const suffix of ["/mav/ack", "/odometry"]) {
+    const prefixes = topics
+      .filter((topic) => topic.name.endsWith(suffix))
+      .map((topic) => topic.name.slice(0, -suffix.length));
+    if (prefixes.length > 0) {
+      return Array.from(new Set(prefixes));
     }
   }
-  for (const topic of topics) {
-    if (topic.name.endsWith("/odometry")) {
-      return normalizePrefix(topic.name.slice(0, -"/odometry".length));
-    }
-  }
-  return "";
+  return [];
 }
 
 function parseInitialConfig(initialState: unknown): PanelConfig {
@@ -175,7 +173,7 @@ function parseInitialConfig(initialState: unknown): PanelConfig {
 
 function buildSettingsTree(
   config: PanelConfig,
-  effectivePrefix: string,
+  effectivePrefix: string | undefined,
   resolvedCommandTopic: string,
   resolvedAckTopic: string,
 ): SettingsTreeNodes {
@@ -196,7 +194,7 @@ function buildSettingsTree(
           label: "Topic Prefix",
           input: "string",
           value: config.prefix,
-          placeholder: effectivePrefix.length > 0 ? `${effectivePrefix} (auto)` : "auto-detect",
+          placeholder: effectivePrefix ? `${effectivePrefix} (auto)` : "auto-detect",
         },
         commandTopic: {
           label: "Command Topic",
@@ -403,31 +401,40 @@ function ParamTunerPanel({ context }: { context: PanelExtensionContext }): React
   const [paramValues, setParamValues] = useState<Record<string, string>>(buildInitialParamValues);
   const [customName, setCustomName] = useState<string>("");
   const [customValue, setCustomValue] = useState<string>("0");
+  const [whilePaused, setWhilePaused] = useState<boolean>(false);
   const [canPublish, setCanPublish] = useState<boolean>(false);
   const [ack, setAck] = useState<AckStatus | undefined>(undefined);
   const [lastSent, setLastSent] = useState<string | undefined>(undefined);
   const [renderDone, setRenderDone] = useState<(() => void) | undefined>();
 
   const advertisedTopicRef = useRef<string | undefined>(undefined);
+  const editedForTopicRef = useRef<string>("");
 
-  const detectedPrefix = useMemo(() => detectPrefixFromTopics(topics), [topics]);
-  const effectivePrefix = useMemo(
-    () => (config.prefix.length > 0 ? normalizePrefix(config.prefix) : detectedPrefix),
-    [config.prefix, detectedPrefix],
-  );
+  const detectedPrefixes = useMemo(() => detectPrefixesFromTopics(topics), [topics]);
+  const effectivePrefix = useMemo(() => {
+    if (config.prefix.length > 0) {
+      return normalizePrefix(config.prefix);
+    }
+    return detectedPrefixes.length === 1 ? detectedPrefixes[0] : undefined;
+  }, [config.prefix, detectedPrefixes]);
 
-  const resolvedCommandTopic = useMemo(
-    () =>
-      config.commandTopic.length > 0
-        ? config.commandTopic
-        : `${effectivePrefix}/mav/command`,
-    [config.commandTopic, effectivePrefix],
-  );
+  const resolvedCommandTopic = useMemo(() => {
+    if (config.commandTopic.length > 0) {
+      return config.commandTopic;
+    }
+    return effectivePrefix != undefined ? `${effectivePrefix}/mav/command` : "";
+  }, [config.commandTopic, effectivePrefix]);
 
-  const resolvedAckTopic = useMemo(
-    () => (config.ackTopic.length > 0 ? config.ackTopic : `${effectivePrefix}/mav/ack`),
-    [config.ackTopic, effectivePrefix],
-  );
+  const resolvedAckTopic = useMemo(() => {
+    if (config.ackTopic.length > 0) {
+      return config.ackTopic;
+    }
+    return effectivePrefix != undefined ? `${effectivePrefix}/mav/ack` : "";
+  }, [config.ackTopic, effectivePrefix]);
+
+  const needsPrefix =
+    detectedPrefixes.length > 1 &&
+    (resolvedCommandTopic.length === 0 || resolvedAckTopic.length === 0);
 
   useEffect(() => {
     context.saveState(config);
@@ -482,7 +489,7 @@ function ParamTunerPanel({ context }: { context: PanelExtensionContext }): React
         const events = renderState.currentFrame as Immutable<MessageEvent[]>;
         for (let i = events.length - 1; i >= 0; i--) {
           const event = events[i];
-          if (event == undefined) {
+          if (event?.topic !== resolvedAckTopic) {
             continue;
           }
           const msg = event.message as StringMsg | undefined;
@@ -493,14 +500,26 @@ function ParamTunerPanel({ context }: { context: PanelExtensionContext }): React
         }
       }
     };
-  }, [context]);
+  }, [context, resolvedAckTopic]);
 
   useEffect(() => {
     renderDone?.();
   }, [renderDone]);
 
   useEffect(() => {
-    context.subscribe([{ topic: resolvedAckTopic }]);
+    setAck(undefined);
+    setLastSent(undefined);
+    // Unsent values outlive a dropped connection, but never reach another vehicle.
+    if (resolvedCommandTopic.length > 0 && resolvedCommandTopic !== editedForTopicRef.current) {
+      editedForTopicRef.current = resolvedCommandTopic;
+      setParamValues(buildInitialParamValues());
+      setCustomName("");
+      setCustomValue("0");
+    }
+  }, [resolvedAckTopic, resolvedCommandTopic]);
+
+  useEffect(() => {
+    context.subscribe(resolvedAckTopic.length > 0 ? [{ topic: resolvedAckTopic }] : []);
     return () => {
       context.subscribe([]);
     };
@@ -517,7 +536,11 @@ function ParamTunerPanel({ context }: { context: PanelExtensionContext }): React
       advertisedTopicRef.current = undefined;
     }
 
-    if (context.advertise == undefined || context.publish == undefined) {
+    if (
+      resolvedCommandTopic.length === 0 ||
+      context.advertise == undefined ||
+      context.publish == undefined
+    ) {
       setCanPublish(false);
       return;
     }
@@ -550,7 +573,12 @@ function ParamTunerPanel({ context }: { context: PanelExtensionContext }): React
       if (name.length === 0 || !Number.isFinite(value) || !canPublish || context.publish == undefined) {
         return;
       }
-      const payload = JSON.stringify({ cmd: "set_param", name, value });
+      const payload = JSON.stringify({
+        cmd: "set_param",
+        name,
+        value,
+        ...(whilePaused ? { while_paused: true } : {}),
+      });
       try {
         context.publish(resolvedCommandTopic, { data: payload });
         setLastSent(`${name}=${value}`);
@@ -559,7 +587,7 @@ function ParamTunerPanel({ context }: { context: PanelExtensionContext }): React
         setAck({ ok: false, detail: message });
       }
     },
-    [canPublish, context, resolvedCommandTopic],
+    [canPublish, context, resolvedCommandTopic, whilePaused],
   );
 
   const handleParamChange = useCallback((name: string, next: string) => {
@@ -590,7 +618,7 @@ function ParamTunerPanel({ context }: { context: PanelExtensionContext }): React
       <div style={styles.header}>
         <span style={styles.headerTitle}>Param &amp; PID Tuner</span>
         <span style={styles.headerTopic} title={resolvedCommandTopic}>
-          {resolvedCommandTopic}
+          {resolvedCommandTopic || "no vehicle"}
         </span>
         <span
           style={{
@@ -602,6 +630,12 @@ function ParamTunerPanel({ context }: { context: PanelExtensionContext }): React
           {canPublish ? "Live" : "Read-Only"}
         </span>
       </div>
+
+      {needsPrefix && (
+        <div style={styles.notice}>
+          Several vehicles: {detectedPrefixes.join(", ")}. Set Topic Prefix in the panel settings.
+        </div>
+      )}
 
       <div style={styles.tabBar}>
         {PARAM_GROUPS.map((group) => (
@@ -688,8 +722,24 @@ function ParamTunerPanel({ context }: { context: PanelExtensionContext }): React
             ? ack.detail
             : lastSent != undefined
               ? `Sent ${lastSent}`
-              : `Listening on ${resolvedAckTopic}`}
+              : resolvedAckTopic.length > 0
+                ? `Listening on ${resolvedAckTopic}`
+                : "No vehicle selected"}
         </span>
+        <label
+          style={styles.checkboxLabel}
+          title="Send even while the simulation is paused; the value takes effect on resume"
+        >
+          <input
+            type="checkbox"
+            checked={whilePaused}
+            onChange={(e) => {
+              setWhilePaused(e.target.checked);
+            }}
+            style={{ margin: 0, accentColor: "#8b7cf6" }}
+          />
+          While paused
+        </label>
       </div>
     </div>
   );
@@ -783,6 +833,12 @@ const styles: Record<string, CSSProperties> = {
     border: "1px solid #2d2d36",
     backgroundColor: "#121217",
     whiteSpace: "nowrap",
+    flexShrink: 0,
+  },
+  notice: {
+    padding: "6px 8px",
+    color: "#f59e0b",
+    borderBottom: "1px solid #2d2d36",
     flexShrink: 0,
   },
   tabBar: {
@@ -934,6 +990,15 @@ const styles: Record<string, CSSProperties> = {
     whiteSpace: "nowrap",
     overflow: "hidden",
     textOverflow: "ellipsis",
+  },
+  checkboxLabel: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 6,
+    marginLeft: "auto",
+    color: "#8e8e98",
+    cursor: "pointer",
+    flexShrink: 0,
   },
 };
 
